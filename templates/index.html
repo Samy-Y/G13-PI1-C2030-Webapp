@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>G13-Webapp - Contrôle Moteur DC</title>
+    <link rel="stylesheet" href="{{url_for('static', filename='style.css')}}">
+</head>
+<!--
+ ██████╗  ██╗██████╗ 
+██╔════╝ ███║╚════██╗
+██║  ███╗╚██║ █████╔╝
+██║   ██║ ██║ ╚═══██╗
+╚██████╔╝ ██║██████╔╝
+ ╚═════╝  ╚═╝╚═════╝ 
+-->
+<body>
+    <div class="container">
+        <header>
+            <h1>G13-Webapp</h1>
+            <p>Contrôleur de Moteur DC via Arduino</p>
+        </header>
+
+        <!-- Carte Connexion -->
+        <div class="card">
+            <h2>Connexion Arduino</h2>
+            <div class="connexion-section">
+                <select id="portSelect">
+                    <option value="">-- Sélectionner un port --</option>
+                </select>
+                <button class="btn btn-secondary" onclick="actualiserPorts()">Actualiser</button>
+                <button class="btn btn-primary" id="btnConnecter" onclick="connecter()">Connecter</button>
+                <div class="status-indicator">
+                    <div class="status-dot" id="statusDot"></div>
+                    <span id="statusText">Déconnecté</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Carte Contrôles -->
+        <div class="card" id="controlsCard">
+            <h2>Contrôle du Moteur</h2>
+            <div class="motor-controls">
+                <!-- Vitesse -->
+                <div class="control-group">
+                    <label>Vitesse du moteur</label>
+                    <div class="speed-control">
+                        <div class="slider-container">
+                            <input type="range" id="speedSlider" min="0" max="255" value="0" 
+                                   oninput="updateSpeedDisplay(this.value)" 
+                                   onchange="envoyerVitesse(this.value)">
+                        </div>
+                        <div class="speed-value">
+                            <span id="speedValue">0</span>
+                            <div class="speed-percentage" id="speedPercent">0%</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Direction -->
+                <div class="control-group">
+                    <label>Sens de rotation</label>
+                    <div class="direction-control">
+                        <button class="direction-btn" id="btnArriere" onclick="changerDirection(0)">
+                            <span class="icon">	&#10226;</span>
+                            <span>Arrière</span>
+                        </button>
+                        <button class="direction-btn active" id="btnAvant" onclick="changerDirection(1)">
+                            <span class="icon">	&#10227;</span>
+                            <span>Avant</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Actions -->
+                <div class="control-group">
+                    <label>Actions</label>
+                    <div class="action-buttons">
+                        <button class="btn btn-success action-btn" id="btnStart" onclick="demarrerMoteur()">
+                            Démarrer
+                        </button>
+                        <button class="btn btn-danger action-btn" id="btnStop" onclick="arreterMoteur()">
+                            Arrêter
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- État -->
+            <div class="motor-status">
+                <div class="status-item">
+                    <div class="label">Vitesse</div>
+                    <div class="value" id="statusVitesse">0</div>
+                </div>
+                <div class="status-item">
+                    <div class="label">Direction</div>
+                    <div class="value" id="statusDirection">Avant</div>
+                </div>
+                <div class="status-item">
+                    <div class="label">État</div>
+                    <div class="value inactive" id="statusMoteur">Arrêté</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Carte Logs -->
+        <div class="card">
+            <h2>Journal des commandes</h2>
+            <div class="logs" id="logs">
+                <div class="log-entry">
+                    <span class="time">[--:--:--]</span>
+                    <span>En attente de connexion...</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Variables globales
+        let isConnected = false;
+
+        // Initialisation
+        document.addEventListener('DOMContentLoaded', function() {
+            actualiserPorts();
+            mettreAJourUI();
+        });
+
+        // Fonction pour logger
+        function log(message, type = 'info') {
+            const logs = document.getElementById('logs');
+            const now = new Date();
+            const time = now.toTimeString().split(' ')[0];
+            
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            entry.innerHTML = `<span class="time">[${time}]</span> ${message}`;
+            
+            logs.insertBefore(entry, logs.firstChild);
+            
+            // Limiter à 50 entrées
+            while (logs.children.length > 50) {
+                logs.removeChild(logs.lastChild);
+            }
+        }
+
+        // Actualiser la liste des ports
+        async function actualiserPorts() {
+            try {
+                const response = await fetch('/api/ports');
+                const data = await response.json();
+                
+                const select = document.getElementById('portSelect');
+                select.innerHTML = '<option value="">-- Sélectionner un port --</option>';
+                
+                data.ports.forEach(port => {
+                    const option = document.createElement('option');
+                    option.value = port.port;
+                    option.textContent = `${port.port} - ${port.description}`;
+                    select.appendChild(option);
+                });
+                
+                log(`${data.ports.length} port(s) trouvé(s)`);
+            } catch (error) {
+                log('Erreur lors de la recherche des ports', 'error');
+            }
+        }
+
+        // Connecter/Déconnecter
+        async function connecter() {
+            if (isConnected) {
+                // Déconnecter
+                try {
+                    const response = await fetch('/api/deconnecter', { method: 'POST' });
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        isConnected = false;
+                        log('Déconnecté de l\'Arduino', 'success');
+                    }
+                } catch (error) {
+                    log('Erreur de déconnexion', 'error');
+                }
+            } else {
+                // Connecter
+                const port = document.getElementById('portSelect').value;
+                
+                if (!port) {
+                    log('Veuillez sélectionner un port', 'error');
+                    return;
+                }
+                
+                try {
+                    const response = await fetch('/api/connecter', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ port: port })
+                    });
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        isConnected = true;
+                        log(`Connecté à ${port}`, 'success');
+                        mettreAJourEtat(data.etat);
+                    } else {
+                        log(data.message, 'error');
+                    }
+                } catch (error) {
+                    log('Erreur de connexion', 'error');
+                }
+            }
+            
+            mettreAJourUI();
+        }
+
+        // Mettre à jour l'affichage de la vitesse
+        function updateSpeedDisplay(value) {
+            document.getElementById('speedValue').textContent = value;
+            document.getElementById('speedPercent').textContent = Math.round(value / 255 * 100) + '%';
+        }
+
+        // Envoyer la vitesse
+        async function envoyerVitesse(vitesse) {
+            if (!isConnected) return;
+            
+            try {
+                const response = await fetch('/api/vitesse', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ vitesse: parseInt(vitesse) })
+                });
+                const data = await response.json();
+                
+                if (data.success) {
+                    log(`Vitesse définie: ${vitesse}`, 'success');
+                    mettreAJourEtat(data.etat);
+                } else {
+                    log('Erreur lors du changement de vitesse', 'error');
+                }
+            } catch (error) {
+                log('Erreur de communication', 'error');
+            }
+        }
+
+        // Changer la direction
+        async function changerDirection(direction) {
+            if (!isConnected) return;
+            
+            try {
+                const response = await fetch('/api/direction', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ direction: direction })
+                });
+                const data = await response.json();
+                
+                if (data.success) {
+                    log(`Direction: ${direction === 1 ? 'Avant' : 'Arrière'}`, 'success');
+                    mettreAJourEtat(data.etat);
+                    
+                    // Mettre à jour les boutons
+                    document.getElementById('btnAvant').classList.toggle('active', direction === 1);
+                    document.getElementById('btnArriere').classList.toggle('active', direction === 0);
+                }
+            } catch (error) {
+                log('Erreur de communication', 'error');
+            }
+        }
+
+        // Démarrer le moteur
+        async function demarrerMoteur() {
+            if (!isConnected) return;
+            
+            try {
+                const response = await fetch('/api/demarrer', { method: 'POST' });
+                const data = await response.json();
+                
+                if (data.success) {
+                    log('Moteur démarré', 'success');
+                    mettreAJourEtat(data.etat);
+                }
+            } catch (error) {
+                log('Erreur de communication', 'error');
+            }
+        }
+
+        // Arrêter le moteur
+        async function arreterMoteur() {
+            if (!isConnected) return;
+            
+            try {
+                const response = await fetch('/api/arreter', { method: 'POST' });
+                const data = await response.json();
+                
+                if (data.success) {
+                    log('Moteur arrêté', 'success');
+                    mettreAJourEtat(data.etat);
+                }
+            } catch (error) {
+                log('Erreur de communication', 'error');
+            }
+        }
+
+        // Mettre à jour l'état affiché
+        function mettreAJourEtat(etat) {
+            if (!etat) return;
+            
+            document.getElementById('statusVitesse').textContent = etat.vitesse;
+            document.getElementById('statusDirection').textContent = etat.direction === 1 ? 'Avant' : 'Arrière';
+            
+            const statusMoteur = document.getElementById('statusMoteur');
+            statusMoteur.textContent = etat.actif ? 'Actif' : 'Arrêté';
+            statusMoteur.className = `value ${etat.actif ? 'active' : 'inactive'}`;
+            
+            document.getElementById('btnAvant').classList.toggle('active', etat.direction === 1);
+            document.getElementById('btnArriere').classList.toggle('active', etat.direction === 0);
+        }
+
+        // Mettre à jour l'interface
+        function mettreAJourUI() {
+            const btnConnecter = document.getElementById('btnConnecter');
+            const statusDot = document.getElementById('statusDot');
+            const statusText = document.getElementById('statusText');
+            const controlsCard = document.getElementById('controlsCard');
+            
+            if (isConnected) {
+                btnConnecter.textContent = 'Déconnecter';
+                btnConnecter.className = 'btn btn-danger';
+                statusDot.classList.add('connected');
+                statusText.textContent = 'Connecté';
+                controlsCard.style.opacity = '1';
+                controlsCard.style.pointerEvents = 'auto';
+            } else {
+                btnConnecter.textContent = 'Connecter';
+                btnConnecter.className = 'btn btn-primary';
+                statusDot.classList.remove('connected');
+                statusText.textContent = 'Déconnecté';
+                controlsCard.style.opacity = '0.5';
+                controlsCard.style.pointerEvents = 'none';
+            }
+        }
+
+        // Rafraîchir le status périodiquement
+        setInterval(async () => {
+            if (isConnected) {
+                try {
+                    const response = await fetch('/api/status');
+                    const data = await response.json();
+                    mettreAJourEtat(data.etat);
+                } catch (error) {
+                    // Ignorer les erreurs silencieusement
+                }
+            }
+        }, 2000);
+    </script>
+</body>
+</html>
